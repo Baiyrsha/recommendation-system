@@ -1,23 +1,133 @@
 # -*- coding: utf-8 -*-
 # serving/app.py
 # FastAPI + ONNX Runtime + Prometheus метрики
+#
+# К P1-эндпоинтам добавлен ровно один новый: GET /recommend (recsys top-N).
+# Остальные роуты (/health, /models, /models/activate, /metrics, /infer) не менялись,
+# кроме защиты /infer от pkl-модели: она не умеет картинки -> 415 вместо 500.
 
 import io
+import json
+import os
+import threading
 import time
-from typing import Optional
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 from PIL import Image
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
+from recsys.recommend import Recommender
 from serving.registry import registry
 
 app = FastAPI(title="mldevops-foundations-serving", version="1.0.0")
 
 REQUESTS = Counter("inference_requests_total", "Total inference requests", ["endpoint", "method", "status", "model", "version"])
 LATENCY = Histogram("inference_latency_seconds", "Inference latency in seconds", ["endpoint", "model", "version"], buckets=(0.001,0.002,0.005,0.01,0.02,0.05,0.1,0.2,0.5,1.0,2.0))
+
+# --- recsys-метрики (то, чего требует аудит) --------------------------------
+RECOMMEND_REQUESTS = Counter(
+    "recommend_requests_total",
+    "Total /recommend requests",
+    ["status", "cold_start"],
+)
+RECOMMEND_LATENCY = Histogram(
+    "recommend_latency_seconds",
+    "Latency of GET /recommend in seconds",
+    ["cold_start"],
+    buckets=(0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0),
+)
+RECOMMEND_COVERAGE = Gauge(
+    "recommend_coverage_ratio",
+    "Catalogue coverage of the evaluated top-10 slate (distinct items / catalogue size)",
+)
+RECOMMEND_ITEMS = Counter(
+    "recommend_items_served_total",
+    "Total item slots returned by /recommend",
+)
+
+RECSYS_METRICS_PATH = Path(
+    os.getenv("RECSYS_METRICS_PATH", "/app/metrics/recsys_metrics.json")
+)
+
+# Рекомендатель строится один раз на артефакт: pickle не перечитываем на каждый запрос.
+_REC_LOCK = threading.RLock()
+_REC_CACHE: Dict[Tuple[str, str, float, int], Recommender] = {}
+_COVERAGE_MTIME: float = -1.0
+
+
+def _init_series() -> None:
+    """Создать нулевые серии, чтобы Prometheus видел метрики до первого запроса."""
+    for status in ("200", "400", "404", "415", "422", "500", "503"):
+        for cold in ("false", "true"):
+            RECOMMEND_REQUESTS.labels(status=status, cold_start=cold)
+    for cold in ("false", "true"):
+        RECOMMEND_LATENCY.labels(cold_start=cold)
+    RECOMMEND_COVERAGE.set(0.0)
+
+
+def _refresh_coverage(force: bool = False) -> None:
+    """Подтянуть catalogue coverage из metrics/recsys_metrics.json (файл меняется `make eval`).
+
+    Gauge отражает измеренное покрытие каталога на eval-срезе — то же число, что
+    проверяет floor. Обновляем по mtime, чтобы не читать файл на каждый скрейп.
+    Порядок источников: metrics-файл (свежий eval) -> eval_metrics из артефакта.
+    """
+    global _COVERAGE_MTIME
+    try:
+        mtime = RECSYS_METRICS_PATH.stat().st_mtime if RECSYS_METRICS_PATH.exists() else -1.0
+    except OSError:
+        mtime = -1.0
+    with _REC_LOCK:
+        if not force and mtime == _COVERAGE_MTIME:
+            return
+        _COVERAGE_MTIME = mtime
+    value: Optional[float] = None
+    if mtime >= 0:
+        try:
+            payload = json.loads(RECSYS_METRICS_PATH.read_text(encoding="utf-8"))
+            if "catalogue_coverage" in payload:
+                value = float(payload["catalogue_coverage"])
+        except Exception:
+            value = None
+    if value is None:
+        got = registry.get_active("recommender")
+        if got is not None:
+            meta = (got[0].meta or {}).get("eval_metrics") or {}
+            if "catalogue_coverage" in meta:
+                value = float(meta["catalogue_coverage"])
+    if value is not None:
+        RECOMMEND_COVERAGE.set(value)
+
+
+def get_recommender(name: str = "recommender", version: Optional[str] = None) -> Tuple[Optional[Recommender], Any]:
+    """Активный pkl-артефакт -> Recommender (с кэшем по пути/размеру/mtime файла)."""
+    got = registry.get(name, version) if version else registry.get_active(name)
+    if got is None:
+        return None, None
+    entry, payload = got
+    if entry.kind != "pkl" or not isinstance(payload, dict) or "artifact_format" not in payload:
+        return None, entry
+    try:
+        stat = os.stat(entry.path_model)
+        key = (entry.name, entry.version, stat.st_mtime, stat.st_size)
+    except OSError:
+        key = (entry.name, entry.version, 0.0, 0)
+    with _REC_LOCK:
+        rec = _REC_CACHE.get(key)
+        if rec is None:
+            rec = Recommender(payload)
+            _REC_CACHE.clear()  # держим в кэше только актуальную версию каждого артефакта
+            _REC_CACHE[key] = rec
+    return rec, entry
+
+
+_init_series()
+_refresh_coverage(force=True)
+
 
 @app.get("/health")
 def health():
@@ -36,7 +146,46 @@ def activate_model(name: str, version: str):
 
 @app.get("/metrics")
 def metrics():
+    _refresh_coverage()
     return PlainTextResponse(content=generate_latest().decode("utf-8"), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/recommend")
+def recommend(
+    user_id: int = Query(..., description="MovieLens user id; неизвестный id -> popularity fallback"),
+    n: int = Query(10, ge=1, le=100, description="сколько рекомендаций вернуть"),
+):
+    """Top-N рекомендации для пользователя.
+
+    Единственный добавленный к P1 эндпоинт. Неизвестный user_id не ломает ответ:
+    отдаётся train-only popularity (cold_start=true), см. recsys/recommend.py.
+    """
+    endpoint = "recommend"
+    t0 = time.perf_counter()
+    rec, entry = get_recommender()
+    if rec is None:
+        RECOMMEND_REQUESTS.labels(status="503", cold_start="false").inc()
+        RECOMMEND_LATENCY.labels(cold_start="false").observe(time.perf_counter() - t0)
+        REQUESTS.labels(endpoint=endpoint, method="GET", status="503", model="recommender", version="unknown").inc()
+        raise HTTPException(
+            status_code=503,
+            detail="recommender не загружен: нет models/recommender/1.0.0/model.pkl (выполните `make eval`)",
+        )
+    try:
+        payload = rec.recommend(user_id, n=n)
+    except Exception as exc:  # pragma: no cover - защита от неожиданного артефакта
+        RECOMMEND_REQUESTS.labels(status="500", cold_start="false").inc()
+        RECOMMEND_LATENCY.labels(cold_start="false").observe(time.perf_counter() - t0)
+        REQUESTS.labels(endpoint=endpoint, method="GET", status="500", model=entry.name, version=entry.version).inc()
+        raise HTTPException(status_code=500, detail=f"recommend error: {exc}")
+
+    cold = "true" if payload.get("cold_start") else "false"
+    RECOMMEND_REQUESTS.labels(status="200", cold_start=cold).inc()
+    RECOMMEND_LATENCY.labels(cold_start=cold).observe(time.perf_counter() - t0)
+    REQUESTS.labels(endpoint=endpoint, method="GET", status="200", model=entry.name, version=entry.version).inc()
+    RECOMMEND_ITEMS.inc(int(payload.get("n", 0)))
+    payload["model"] = f"{entry.name}/{entry.version}"
+    return JSONResponse(content=payload, status_code=200)
 
 def _preprocess_cls(img: Image.Image, size: int = 224) -> np.ndarray:
     img = img.convert("RGB").resize((size, size))
@@ -141,6 +290,14 @@ async def infer(name: str, version: str, file: UploadFile = File(...)):
         LATENCY.labels(endpoint=endpoint, model=name, version=version).observe(time.perf_counter()-t0)
         raise HTTPException(status_code=404, detail=f"Model not found: {name}/{version}")
     entry, sess = got; task = (entry.meta or {}).get("task","unknown")
+    if entry.kind != "onnx":
+        # pkl-модель (recsys ALS) не принимает изображения: это не ошибка сервера.
+        REQUESTS.labels(endpoint=endpoint, method="POST", status="415", model=name, version=version).inc()
+        LATENCY.labels(endpoint=endpoint, model=name, version=version).observe(time.perf_counter()-t0)
+        raise HTTPException(
+            status_code=415,
+            detail=f"Модель {name}/{version} типа '{entry.kind}' не является image-моделью; используйте GET /recommend",
+        )
     try:
         img = Image.open(io.BytesIO(await file.read()))
     except Exception:

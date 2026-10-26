@@ -1,0 +1,22 @@
+# Контекст сборки: не тащим в образ venv, git, данные и архив P1.
+# Это критично на Windows: сборка под linux/arm64 идёт через QEMU.
+.venv/
+venv/
+env/
+.git/
+.github/
+data/
+reference_platform/
+samples/benchset/
+metrics/*.csv
+metrics/*.json
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.log
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/

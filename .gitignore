@@ -34,3 +34,10 @@ metrics/*.json
 
 # OS
 Thumbs.db
+
+# MovieLens / данные recsys
+data/
+
+# Скачанные архивы и распаковка
+data/ml-1m/
+data/*.zip

@@ -5,9 +5,44 @@ on:
   pull_request:
 
 jobs:
-  build-and-eval:
+  # 1) recsys-контракт: данные -> метрики -> floors -> тесты утечки.
+  #    Ничего не требует, кроме Python: Docker и arm64 нужны только для образа.
+  recsys-eval:
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install training deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-train.txt
+      - name: Download MovieLens-1M
+        run: make data
+      - name: Leakage tests (must pass)
+        run: make test
+      - name: Evaluate and enforce floors
+        run: make eval
+      - name: Self-check
+        run: make verify
+        env:
+          RECSYS_VERIFY_PROM: "0"  # Prometheus в CI не поднят
+      - name: Upload metrics
+        uses: actions/upload-artifact@v4
+        with:
+          name: recsys-metrics
+          path: metrics/recsys_metrics.json
+
+  # 2) Платформенный образ под целевую платформу аудита.
+  build-arm64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    needs: recsys-eval
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -18,5 +53,3 @@ jobs:
       - name: Build image (linux/arm64)
         run: |
           docker buildx build --platform linux/arm64 -t mldevops-foundations:ci --load .
-      - name: Note
-        run: echo "Built linux/arm64 image. Run make run && make eval locally."

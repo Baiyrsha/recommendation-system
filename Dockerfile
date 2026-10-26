@@ -23,6 +23,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
+COPY recsys/ ./recsys/
 COPY serving/ ./serving/
 COPY models/ ./models/
 COPY monitoring/ ./monitoring/

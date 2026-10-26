@@ -1,0 +1,12 @@
+# Локальные зависимости для обучения/оценки (host, не контейнер).
+# Тот же стек, что и в requirements.txt, плюс implicit для ALS-обучения.
+# Serving контейнеру implicit НЕ нужен: артефакт model.pkl хранит готовые
+# numpy-факторы, поэтому образ остаётся лёгким (см. recsys/model.py).
+
+-r requirements.txt
+
+numpy==1.26.4
+scipy==1.13.1
+implicit==0.7.3
+
+pytest==8.3.3
