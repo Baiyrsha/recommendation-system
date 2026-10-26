@@ -1,0 +1,16 @@
+{
+  "id": null,
+  "uid": "ml-platform-overview",
+  "title": "ML Platform Overview (latency / throughput / errors)",
+  "tags": ["mlplatform", "fastapi", "prometheus"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {"type": "timeseries", "title": "Inference requests total (rate)", "id": 1, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0}, "targets": [{"expr": "rate(inference_requests_total[1m])", "legendFormat": "{{method}} {{endpoint}}", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "req/s"}}},
+    {"type": "timeseries", "title": "Inference latency p50 / p95", "id": 2, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0}, "targets": [{"expr": "histogram_quantile(0.50, sum(rate(inference_latency_seconds_bucket[5m])) by (le))", "legendFormat": "p50", "refId": "A"}, {"expr": "histogram_quantile(0.95, sum(rate(inference_latency_seconds_bucket[5m])) by (le))", "legendFormat": "p95", "refId": "B"}], "fieldConfig": {"defaults": {"unit": "s"}}},
+    {"type": "timeseries", "title": "Inference requests by status (rate)", "id": 3, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8}, "targets": [{"expr": "sum by (status) (rate(inference_requests_total[1m]))", "legendFormat": "{{status}}", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "req/s"}}},
+    {"type": "stat", "title": "inference_requests_total (total)", "id": 4, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8}, "targets": [{"expr": "sum(inference_requests_total)", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "short"}}}
+  ]
+}

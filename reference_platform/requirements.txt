@@ -1,0 +1,18 @@
+# Runtime-зависимости контейнера serving.
+# В контейнер НЕ попадают torch/ultralytics — они нужны только для экспорта моделей
+# (см. requirements-export.txt). Сервису достаточно ONNX Runtime для инференса.
+# Это держит образ лёгким и быстрым в сборке, а footprint стека — малым.
+
+fastapi==0.115.4
+uvicorn[standard]==0.32.0
+python-multipart==0.0.12
+
+onnxruntime==1.20.1
+onnx==1.17.0
+numpy==1.26.4
+Pillow==11.0.0
+
+prometheus-client==0.21.0
+
+pyyaml==6.0.2
+packaging==24.2

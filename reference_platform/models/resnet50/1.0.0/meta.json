@@ -1,0 +1,14 @@
+{
+  "type": "onnx",
+  "framework": "torchvision",
+  "task": "classification",
+  "metric": "top1",
+  "name": "resnet50",
+  "version": "1.0.0",
+  "input_name": "input",
+  "input_shape": [1, 3, 224, 224],
+  "output_name": "output",
+  "opset_version": 17,
+  "quant": "fp32",
+  "method": "none"
+}

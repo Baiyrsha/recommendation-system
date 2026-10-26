@@ -1,0 +1,13 @@
+# Зависимости для экспорта/квантизации/бенча моделей (запускаются ЛОКАЛЬНО, не в контейнере).
+# Включают torch/torchvision (ResNet50) и ultralytics (YOLOv8n) — только для выгрузки в ONNX.
+# Контейнер serving использует лёгкий requirements.txt.
+
+-r requirements.txt
+
+torch==2.5.1
+torchvision==0.20.1
+ultralytics==8.3.31
+scikit-learn==1.5.2
+tqdm==4.67.0
+requests==2.32.3
+httpx==0.27.2
